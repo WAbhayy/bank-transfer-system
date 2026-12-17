@@ -73,85 +73,25 @@ share that id range. Balances of accounts created later are untouched.
 - (e) total money conserved in every correct mode and scenario.
 - The suite was run 5 times in a row: 39 passed each time.
 
-# Decisions (Phase 4: index demo)
+# Decisions (Authentication and ownership)
 
-## Endpoints (`routers/perf.py`, logic in `services/perf.py`)
-`POST /api/perf/seed-bulk`, `POST /api/perf/index/drop`, `POST /api/perf/index/create`,
-`GET /api/perf/search?from=&to=`.
-
-## Bulk seed: guarded and idempotent
-- Default 200,000 rows (allowed 10,000 to 1,000,000), one `INSERT ... SELECT ... generate_series`
-  with bound parameters, then `ANALYZE transactions` so the planner sees real statistics.
-- **Guard:** if bulk rows already exist the call inserts nothing and answers
-  `already_seeded: true`. Repeated calls cannot grow the table. `replace: true` deletes the bulk
-  rows and inserts a fresh set (new size, or with the index dropped). A non-blocking lock turns
-  two simultaneous bulk operations into a 409 instead of an id collision.
-- **Valid data:** sender and receiver are picked at random from existing `account_id`s, never
-  equal (the table's CHECK would reject that). Amounts 1.00 to 1000.00, 5% FAILED with
-  "Insufficient funds", the rest SUCCESS.
-- **Timestamps:** spread over calendar 2025, in chronological order with jitter (`g - random()`
-  is strictly increasing). Chronological insertion matches a real system and gives the
-  created_at column the high physical correlation a real ledger has.
-- **Balances are not touched.** These rows are a planner fixture, like `db/06_index_demo.sql`,
-  so the money invariants of Phase 3 are unaffected. The ledger no longer reconciles with
-  balances for these rows, on purpose.
-
-## How bulk rows coexist with the simulation reset
-- Marker: a reserved id range. Bulk rows get explicit ids from **1,000,000,000** upward
-  (`OVERRIDING SYSTEM VALUE`). The identity sequence starts at 1000 and cannot realistically
-  reach that, so no schema change or extra column is needed.
-- `POST /api/simulation/reset` now deletes only ids 1000 to 999,999,999. Seed history (below
-  1000) and bulk rows (1e9 and up) both survive. Verified: reset deleted 0 rows and the table
-  still held 200,006.
-- The pytest fixture (`conftest.py`) is stricter on purpose: it deletes everything with
-  id >= 1000, **including bulk rows**, so the other tests see the pristine seed. Running pytest
-  therefore wipes a demo dataset you seeded by hand. Seed again afterwards.
-- Side effects to know about: with bulk rows present, `GET /api/transactions` (oldest first) lists
-  2025 rows first (use `order=desc` or a date range), account statements and the most-active
-  report include them, and `db/06_index_demo.sql` rows (sequence ids) are still removed by reset.
-
-## Search and the default date range
-- Query: the plain date-range filter on `transactions` (no joins, no ORDER BY), run as
-  `EXPLAIN (ANALYZE, BUFFERS)`. No join means the plan has exactly one scan node on
-  `transactions`, easy to read and to classify. `rows_returned` is the root node's actual rows.
-- Plan text is parsed (execution time, planning time, scan nodes, rows). Scan type is
-  `Seq Scan`, `Index Scan`, `Index Only Scan` or `Bitmap Index Scan`.
-- **Default range: one day, 2025-06-15 to 2025-06-16** = 548 of 200,006 rows = **0.27%**. A
-  B-tree index only wins when the range touches a small share of the table. At a few percent
-  and above the planner correctly prefers a sequential scan because reading the heap in order
-  beats many random page visits. 0.27% is far below that point, so with the index present the
-  planner picks it on its own; nothing is forced. Widen `from`/`to` to watch the plan flip
-  back to `Seq Scan` (the response `note` says so when the index exists but is not used).
-- Fairness: parallel workers are disabled for the EXPLAIN transaction (`SET LOCAL`) so the
-  plan is one clean node and row counts are exact; this does not influence index choice. One
-  warm-up execution is discarded so both modes are measured with a warm cache.
-- EXPLAIN is a utility statement and cannot take server-side bind parameters, so the search
-  uses psycopg's client-side binding (`ClientCursor`), which escapes the values.
-- Index creation runs `ANALYZE` afterwards so statistics are current.
-
-## Measured results (200,006 rows, local PostgreSQL 16, one-day window, 548 rows)
-| | Plan | Execution time | Buffers |
-|---|---|---|---|
-| Index dropped | Seq Scan, 199,458 rows removed by filter | 30.1 ms | 17,944 pages |
-| Index present | Index Scan using idx_transactions_created_at | 0.18 ms | 10 pages |
-
-About 165x faster here (timings vary per machine; tests assert on scan type only).
-Index build took 290 ms.
-
-## Insert-speed trade-off: measured honestly
-Every index must be updated on every INSERT (B-tree entries, extra WAL), which is why bulk loads
-are normally done with indexes dropped and rebuilt afterwards. In this demo the effect is **not
-visible**: 200,000 rows took 4.7 s both with and without `idx_transactions_created_at`. The
-reason is the data: rows arrive in time order, so the new index entries always land on the
-right-most leaf page (the cheapest B-tree case, no mid-tree page splits), and the primary key
-and the two account indexes dominate the cost. Random-order timestamps, or many more indexes,
-would show the cost. The trade-off is documented in `db/06_index_demo.sql`, in the endpoint
-docstrings, and reported per call (`index_exists_during_insert`, `duration_ms`).
-
-## Tests (`tests/test_perf.py`)
-Seed (size, validity, guard, replace, bounds), full drop/create cycle with scan-type assertions
-and identical row counts in both plans, reset coexistence, and search validation. No raw timing
-assertions. The suite was run 4 times in a row after the final change: 43 passed each time.
+- Customer and administrator logins use one `sessions` table with a role discriminator and one
+  HttpOnly session cookie. Admin login is disabled unless `ADMIN_EMAIL` and `ADMIN_PASSWORD` are
+  both configured.
+- The cookie uses `SameSite=Strict` and `COOKIE_SECURE=true` by default. Local plain-HTTP
+  development sets `COOKIE_SECURE=false` in the developer's ignored `.env`.
+- Customer reads are scoped to their own customer ID/account IDs in SQL. Requests for another
+  customer's resource return 404. Account creation, simulations, resets, and broken transfers
+  require an admin session.
+- Customer transfers use their owned sender account ID and a recipient account number resolved
+  server-side. The recipient may be any existing account; recipient account details are not
+  included in the customer response. Admin transfer requests can keep using `receiver_id`.
+- `db/05_auth.sql` is idempotent and runs at app startup and during `scripts/init_db.py`. It
+  updates existing databases without a reset. `scripts/set_customer_passwords.py` provisions
+  password hashes without deleting or resetting data.
+- Admin customer onboarding uses `CUSTOMER_PASSWORD` and inserts the customer, credential hash,
+  and required opening account in one transaction. Duplicate unique values fail the transaction;
+  the frontend link and API are both admin-only.
 
 # Decisions (Phase 5: frontend)
 
@@ -159,8 +99,8 @@ assertions. The suite was run 4 times in a row after the final change: 43 passed
 Plain HTML, CSS and vanilla JS ES modules. No React, no Node, no npm, no build step, no CDN, no
 fonts or libraries from the network (a test enforces it). The backend serves the folder.
 - `index.html` (shell: nav, `<main id="app">`, toast stack), `css/style.css`.
-- `js/app.js`: hash router (`#/dashboard`, `#/transfer`, `#/demo`, `#/statements`, `#/reports`,
-  `#/performance`). Unknown or empty hash is replaced by `#/dashboard`. Pages load with dynamic
+- `js/app.js`: hash router (`#/dashboard`, `#/transfer`, `#/demo`, `#/statements`, `#/addcustomer`).
+  Unknown or empty hash is replaced by `#/dashboard`. Pages load with dynamic
   `import()`; a late response from a page the user already left is ignored (navigation token).
 - `js/api.js`: relative `/api` URLs, JSON in and out, every failure becomes an `ApiError` with a
   readable message (validation details are joined into the text; network failure says the
@@ -203,21 +143,14 @@ fonts or libraries from the network (a test enforces it). The backend serves the
 - Dashboard: customers, accounts, total money, per-customer totals, "hot account" badge on id 1.
 - New Transfer: fixed/broken toggle, before/after balances from the response, and for a failure
   the error plus the id of the FAILED history row (or "nothing was changed").
-- Statements: account and date range, totals of successful money in and out. With bulk data an
-  account can have tens of thousands of rows, so the table shows the newest 500 and says so.
-- Reports: most-active table with bar chart, history search with limit and order (newest first
-  by default so bulk data does not bury recent rows).
-- Query Performance: Seed bulk data, Drop index, Create index, Run search. Index status chip is
-  refreshed after every action with a silent search that is not recorded as a run. Runs
-  accumulate in a comparison table with a speed-up banner and a time bar chart.
+- Statements: account and date range, totals of successful money in and out.
 
 ## Backend touch-ups made during this phase
 1. **MIME types.** `main.py` pins `.js`, `.mjs` and `.css`. On Windows Python reads MIME types
    from the registry, which can map `.js` to `text/plain`, and browsers then refuse module
    scripts. `/` serves `index.html`, and a refresh on `/#/demo` works because the hash never
    reaches the server.
-2. **Timezone-less timestamps.** `from`/`to` on statements and history were read in the database
-   session time zone, while the perf search read them as UTC. All three now use `timeutil.as_utc`
+2. **Timezone-less timestamps.** `from`/`to` on statements and history use `timeutil.as_utc`
    (naive means UTC). Nothing else about the API shape changed; every existing test still passes.
 3. **Known gap, not changed:** `GET /api/accounts/{id}/statement` has no `limit`, so with 200,000
    bulk rows a hot account returns a very large JSON body. The UI mitigates by showing the

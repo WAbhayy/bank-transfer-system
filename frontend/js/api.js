@@ -58,6 +58,9 @@ async function request(method, path, { query, body } = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("auth-expired"));
+    }
     const err = (data && data.error) || {};
     throw new ApiError(messageFrom(data, response.status), {
       status: response.status,

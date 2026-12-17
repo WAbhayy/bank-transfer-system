@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     database_url_override: str | None = Field(default=None, validation_alias="DATABASE_URL")
 
     frontend_dir: str = str(REPO_ROOT / "frontend")
+    admin_email: str | None = Field(default=None, validation_alias="ADMIN_EMAIL")
+    admin_password: str | None = Field(default=None, validation_alias="ADMIN_PASSWORD")
+    # Shared password used when provisioning customer credentials.
+    customer_password: str | None = Field(default=None, validation_alias="CUSTOMER_PASSWORD")
+    cookie_secure: bool = Field(default=True, validation_alias="COOKIE_SECURE")
 
     # Used by the broken-mode transfer in a later phase.
     broken_delay_ms: int = 50

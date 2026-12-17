@@ -11,8 +11,14 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth import ensure_auth_schema
 from app.config import settings
 from app.main import app
+from app.security import hash_password
+
+TEST_ADMIN_EMAIL = "admin@example.test"
+TEST_ADMIN_PASSWORD = "temporary-test-admin-password"
+TEST_CUSTOMER_PASSWORD = "temporary-test-customer-password"
 
 SEED_BALANCES = {
     1: "10000.00", 2: "45000.00", 3: "75000.00", 4: "25000.50",
@@ -22,6 +28,7 @@ SEED_BALANCES = {
 
 def _reset_seed_state() -> None:
     with psycopg.connect(settings.database_url, autocommit=False) as conn:
+        conn.execute("DELETE FROM sessions")
         conn.execute("DELETE FROM transactions WHERE transaction_id >= 1000")
         conn.execute("DELETE FROM accounts WHERE account_id > 8")
         conn.execute("DELETE FROM customers WHERE customer_id > 5")
@@ -35,6 +42,7 @@ def _reset_seed_state() -> None:
 def _database_available():
     try:
         with psycopg.connect(settings.database_url, connect_timeout=5) as conn:
+            ensure_auth_schema(conn)
             conn.execute("SELECT 1 FROM accounts LIMIT 1")
     except Exception as exc:  # noqa: BLE001
         pytest.exit(
@@ -51,10 +59,59 @@ def reset_state(_database_available):
     _reset_seed_state()
 
 
-@pytest.fixture(scope="session")
-def client(_database_available):
-    with TestClient(app) as c:  # runs lifespan: opens the pool
+@pytest.fixture
+def client(_database_available, monkeypatch):
+    monkeypatch.setattr(settings, "admin_email", TEST_ADMIN_EMAIL)
+    monkeypatch.setattr(settings, "admin_password", TEST_ADMIN_PASSWORD)
+    monkeypatch.setattr(settings, "customer_password", TEST_CUSTOMER_PASSWORD)
+    monkeypatch.setattr(settings, "cookie_secure", False)
+    with TestClient(app) as c:
+        response = c.post(
+            "/api/auth/login",
+            json={"role": "admin", "email": TEST_ADMIN_EMAIL, "password": TEST_ADMIN_PASSWORD},
+        )
+        assert response.status_code == 200, response.text
         yield c
+
+
+@pytest.fixture
+def admin_client(client):
+    return client
+
+
+@pytest.fixture
+def customer_client(_database_available, monkeypatch):
+    monkeypatch.setattr(settings, "cookie_secure", False)
+    with psycopg.connect(settings.database_url) as conn:
+        previous_hash = conn.execute(
+            "SELECT password_hash FROM credentials WHERE customer_id = %s", (1,)
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO credentials (customer_id, password_hash) VALUES (%s, %s) "
+            "ON CONFLICT (customer_id) DO UPDATE SET password_hash = EXCLUDED.password_hash",
+            (1, hash_password(TEST_CUSTOMER_PASSWORD)),
+        )
+    try:
+        with TestClient(app) as c:
+            response = c.post(
+                "/api/auth/login",
+                json={
+                    "role": "customer",
+                    "email": "priya.sharma@example.com",
+                    "password": TEST_CUSTOMER_PASSWORD,
+                },
+            )
+            assert response.status_code == 200, response.text
+            yield c
+    finally:
+        with psycopg.connect(settings.database_url) as conn:
+            if previous_hash is None:
+                conn.execute("DELETE FROM credentials WHERE customer_id = %s", (1,))
+            else:
+                conn.execute(
+                    "UPDATE credentials SET password_hash = %s WHERE customer_id = %s",
+                    (previous_hash[0], 1),
+                )
 
 
 def balance_of(client: TestClient, account_id: int) -> str:

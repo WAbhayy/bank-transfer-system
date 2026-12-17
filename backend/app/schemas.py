@@ -27,11 +27,23 @@ class CustomerOut(BaseModel):
 
 
 # ---- accounts --------------------------------------------------------------
-class AccountCreate(BaseModel):
-    customer_id: int = Field(ge=1, le=BIGINT_MAX)
-    # Optional. When omitted the server generates ACC + 8 digits from the id.
+class AccountDetails(BaseModel):
     account_number: str | None = Field(default=None, min_length=1, max_length=40)
     initial_balance: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=14, decimal_places=2)
+
+
+class AccountCreate(AccountDetails):
+    # When omitted, the account endpoint generates ACC + the account ID.
+    customer_id: int = Field(ge=1, le=BIGINT_MAX)
+
+
+class AccountOpening(AccountDetails):
+    account_number: str = Field(min_length=1, max_length=40)
+
+
+class CustomerAccountCreate(BaseModel):
+    customer: CustomerCreate
+    account: AccountOpening
 
 
 class AccountOut(BaseModel):
@@ -41,6 +53,11 @@ class AccountOut(BaseModel):
     customer_name: str
     balance: Decimal
     created_at: datetime
+
+
+class CustomerAccountOut(BaseModel):
+    customer: CustomerOut
+    account: AccountOut
 
 
 class AccountBalance(BaseModel):
@@ -73,11 +90,18 @@ class Statement(BaseModel):
 # ---- transfers -------------------------------------------------------------
 class TransferRequest(BaseModel):
     sender_id: int = Field(ge=1, le=BIGINT_MAX)
-    receiver_id: int = Field(ge=1, le=BIGINT_MAX)
+    receiver_id: int | None = Field(default=None, ge=1, le=BIGINT_MAX)
+    receiver_account_number: str | None = Field(default=None, min_length=1, max_length=40)
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     # "fixed" = mutex + stored procedure. "broken" = intentionally buggy demo.
     # ("db_only" exists in the simulation only.)
     mode: Literal["fixed", "broken"] = "fixed"
+
+    @model_validator(mode="after")
+    def _one_receiver(self):
+        if (self.receiver_id is None) == (self.receiver_account_number is None):
+            raise ValueError("Provide either receiver_id or receiver_account_number")
+        return self
 
 
 class TransferResponse(BaseModel):
@@ -87,7 +111,7 @@ class TransferResponse(BaseModel):
     mode: str
     amount: Decimal
     sender: AccountBalance
-    receiver: AccountBalance
+    receiver: AccountBalance | None = None
 
 
 class TransactionOut(BaseModel):
@@ -100,15 +124,6 @@ class TransactionOut(BaseModel):
     sender_name: str
     receiver_account_number: str
     receiver_name: str
-
-
-# ---- reports ---------------------------------------------------------------
-class MostActiveAccount(BaseModel):
-    account_id: int
-    account_number: str
-    full_name: str
-    transfer_count: int
-    total_amount: Decimal
 
 
 # ---- simulation ------------------------------------------------------------
@@ -176,55 +191,3 @@ class SimulationResult(BaseModel):
 class SimulationReset(BaseModel):
     transactions_deleted: int
     balances_restored: int
-
-
-# ---- perf / index demo -------------------------------------------------------
-class PerfSeedRequest(BaseModel):
-    rows: int = Field(default=200_000, ge=10_000, le=1_000_000)
-    replace: bool = False
-
-
-class PerfSeedResult(BaseModel):
-    requested_rows: int
-    inserted_rows: int
-    bulk_rows_total: int
-    already_seeded: bool
-    replaced: bool
-    index_exists_during_insert: bool
-    duration_ms: float
-    message: str
-
-
-class PerfIndexResult(BaseModel):
-    action: Literal["drop", "create"]
-    index_name: str
-    index_existed_before: bool
-    index_exists: bool
-    changed: bool
-    duration_ms: float
-
-
-class ScanNode(BaseModel):
-    node: str
-    relation: str | None
-    index: str | None
-
-
-class PerfSearchResult(BaseModel):
-    from_: datetime = Field(serialization_alias="from")
-    to: datetime
-    query: str
-    index_exists: bool
-    index_name: str
-    table_rows: int
-    rows_returned: int
-    selectivity_pct: Decimal
-    scan_type: str
-    used_index: bool
-    scan_nodes: list[ScanNode]
-    execution_time_ms: float
-    planning_time_ms: float | None
-    plan_text: str
-    note: str | None
-
-    model_config = {"populate_by_name": True}

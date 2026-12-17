@@ -16,7 +16,6 @@ from decimal import Decimal
 from ..db import get_connection
 from ..errors import ApiError
 from ..schemas import SimulationRequest
-from .perf import BULK_ID_START
 from .transfer_broken import transfer_broken
 from .transfer_fixed import transfer_fixed
 
@@ -31,6 +30,7 @@ SEED_BALANCES = {
     5: Decimal("100000.00"), 6: Decimal("18500.75"), 7: Decimal("62000.00"), 8: Decimal("33000.25"),
 }
 SEED_TRANSACTION_LIMIT = 1000  # transaction_id < 1000 is seed history
+SIMULATION_TRANSACTION_LIMIT = 1_000_000_000
 
 # One simulation (or reset) at a time: two at once would invalidate "expected".
 _busy = threading.Lock()
@@ -226,7 +226,7 @@ def _run(req: SimulationRequest) -> dict:
 def reset_simulation() -> dict:
     """Restore the seed balances and delete simulation/API transactions.
 
-    Seed history (id < 1000) and the Phase 4 bulk rows (id >= BULK_ID_START) are kept.
+    Seed history (id < 1000) and transactions at or above 1,000,000,000 are kept.
     """
     if not _busy.acquire(blocking=False):
         raise ApiError(409, "simulation_running", "Another simulation or reset is still running")
@@ -234,7 +234,7 @@ def reset_simulation() -> dict:
         with get_connection() as conn:
             deleted = conn.execute(
                 "DELETE FROM transactions WHERE transaction_id >= %s AND transaction_id < %s",
-                (SEED_TRANSACTION_LIMIT, BULK_ID_START),
+                (SEED_TRANSACTION_LIMIT, SIMULATION_TRANSACTION_LIMIT),
             ).rowcount
             restored = 0
             for account_id, balance in SEED_BALANCES.items():

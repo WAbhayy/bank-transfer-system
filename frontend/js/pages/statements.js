@@ -9,14 +9,19 @@ const MAX_ROWS = 500;
 export async function render(root, ctx) {
   const accounts = await api.get("/accounts");
   if (!ctx.isCurrent()) return;
+  if (!accounts.length) {
+    root.append(pageHeader("Statements", "Every debit and credit of one account, from that account's point of view."),
+      el("div", { class: "card" }, "No accounts are available for this login."));
+    return;
+  }
 
   const account = selectEl(accounts.map((a) => ({ value: a.account_id, label: `${a.account_number} · ${a.customer_name}` })), accounts[0] && accounts[0].account_id);
   const from = el("input", { type: "date" });
   const to = el("input", { type: "date" });
   const show = el("button", { class: "btn primary", type: "submit" }, "Show statement");
-  const output = el("div", { "aria-live": "polite" });
+  const output = el("div", { class: "statement-output", "aria-live": "polite" });
 
-  const form = el("form", { class: "card", novalidate: true },
+  const form = el("form", { class: "card statement-filters", novalidate: true },
     el("div", { class: "form-grid" },
       field("Account", account).wrap,
       field("From date", from, "Optional, inclusive (UTC)").wrap,
@@ -44,7 +49,7 @@ export async function render(root, ctx) {
     const shown = entries.slice(-MAX_ROWS); // newest rows if the list is huge (bulk data)
 
     clear(output).append(
-      el("div", { class: "grid cols-4" },
+      el("div", { class: "grid cols-4 statement-summary" },
         stat("Account", `${data.account.account_number}`, data.account.customer_name),
         stat("Current balance", formatMoney(data.account.balance)),
         stat("Money out (successful)", formatMoney(debits)),
@@ -57,7 +62,9 @@ export async function render(root, ctx) {
           { header: "Type", render: (e) => badge(e.direction, e.direction === "DEBIT" ? "warn" : "primary") },
           { header: "Counterparty", render: (e) => el("span", {}, e.counterparty_name, el("span", { class: "sub" }, e.counterparty_account_number)) },
           { header: "Status", render: (e) => el("span", {}, badge(e.status, e.status === "SUCCESS" ? "good" : "bad"), e.failure_reason ? el("span", { class: "sub" }, e.failure_reason) : null) },
-          { header: "Amount", align: "right", render: (e) => el("span", { class: e.status === "FAILED" ? "muted" : e.direction === "DEBIT" ? "money-neg" : "money-pos" }, (e.direction === "DEBIT" ? "-" : "+") + formatMoney(e.amount)) },
+          { header: "Amount", align: "right", render: (e) => el("span", {
+            class: e.status === "FAILED" ? "money-error" : e.direction === "DEBIT" ? "money-debit" : "money-credit",
+          }, (e.direction === "DEBIT" ? "-" : "+") + formatMoney(e.amount)) },
         ], shown, { empty: "No transactions for this account in this range.", caption: "Account statement" })));
   }
 

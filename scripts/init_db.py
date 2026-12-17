@@ -1,7 +1,6 @@
 """Create the schema and seed data in the local Postgres.
 
-Runs db/01..05 in order. db/06_index_demo.sql is deliberately NOT run: it
-bulk-loads 200k rows and is meant to be run by hand.
+Runs db/01..05 in order.
 
 Usage (from the repo root, with backend dependencies installed):
     python scripts/init_db.py            # initialise an empty database
@@ -21,13 +20,14 @@ sys.path.insert(0, str(ROOT / "backend"))
 import psycopg  # noqa: E402
 
 from app.config import settings  # noqa: E402
+from app.auth import ensure_auth_schema  # noqa: E402
 
 SCRIPTS = [
     "01_schema.sql",
     "02_procedure_transfer.sql",
     "03_trigger_logging.sql",
     "04_seed.sql",
-    "05_reports.sql",
+    "05_auth.sql",
 ]
 
 
@@ -48,8 +48,11 @@ def main() -> int:
             conn.execute("CREATE SCHEMA public")
             print("Reset schema public")
         elif conn.execute("SELECT to_regclass('public.accounts') IS NOT NULL").fetchone()[0]:
-            print("Database already initialised. Use --reset to rebuild it.")
-            return 1
+            with conn.transaction():
+                ensure_auth_schema(conn)
+            print("Applied db/05_auth.sql to the existing database")
+            print("Existing application data was left unchanged.")
+            return 0
 
         for name in SCRIPTS:
             sql = (ROOT / "db" / name).read_text(encoding="utf-8")

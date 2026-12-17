@@ -59,7 +59,6 @@ CREATE INDEX idx_transactions_receiver_account_id
     ON transactions (receiver_account_id);
 
 -- History and statement filters are range scans on created_at.
--- db/06_index_demo.sql drops and recreates this index by this exact name.
 CREATE INDEX idx_transactions_created_at ON transactions (created_at);
 
 COMMENT ON TABLE accounts IS

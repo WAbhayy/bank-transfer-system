@@ -12,7 +12,7 @@ FILES = sorted(str(p.relative_to(FRONTEND)).replace("\\", "/") for p in FRONTEND
 
 def test_frontend_folder_has_the_expected_files():
     expected = {"index.html", "css/style.css", "js/app.js", "js/api.js", "js/ui.js",
-                *{f"js/pages/{p}.js" for p in ("dashboard", "transfer", "demo", "statements", "reports", "performance")}}
+                *{f"js/pages/{p}.js" for p in ("dashboard", "transfer", "demo", "statements", "add-customer")}}
     assert expected <= set(FILES)
 
 
@@ -66,5 +66,5 @@ def test_nav_links_match_router_routes():
     app_js = (FRONTEND / "js/app.js").read_text(encoding="utf-8")
     nav = set(re.findall(r'href="#/([a-z]+)"', html))
     routes = set(re.findall(r"^\s{2}([a-z]+): \{ title:", app_js, re.M))
-    assert routes == {"dashboard", "transfer", "demo", "statements", "reports", "performance"}
+    assert routes == {"dashboard", "transfer", "demo", "statements", "addcustomer"}
     assert routes <= nav

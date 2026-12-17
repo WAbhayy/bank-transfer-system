@@ -1,12 +1,12 @@
 """FastAPI app: /api routers, clean JSON errors, static frontend mounted last."""
 from __future__ import annotations
-
 import logging
 import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import psycopg
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -14,10 +14,10 @@ from fastapi.staticfiles import StaticFiles
 from psycopg_pool import PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import db
+from . import auth, db
 from .config import settings
 from .errors import ApiError
-from .routers import accounts, customers, perf, reports, simulation, transfers
+from .routers import accounts, admin, customers, simulation, transfers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("bank")
@@ -27,6 +27,8 @@ logger = logging.getLogger("bank")
 async def lifespan(_: FastAPI):
     db.open_pool()
     try:
+        with db.get_connection() as conn:
+            auth.ensure_auth_schema(conn)
         yield
     finally:
         db.close_pool()
@@ -43,7 +45,7 @@ def health():
     return JSONResponse(status_code=503, content={"status": "degraded", "database": "down"})
 
 
-for module in (customers, accounts, transfers, reports, simulation, perf):
+for module in (auth, admin, customers, accounts, transfers, simulation):
     app.include_router(module.router, prefix="/api")
 
 

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from ..auth import Identity, get_identity, require_admin
 from ..db import get_connection
 from ..errors import ApiError
 from ..schemas import AccountCreate, AccountOut, Statement
@@ -18,7 +19,6 @@ _SELECT = """
       JOIN customers c ON c.customer_id = a.customer_id
 """
 
-# Report 1 from db/05_reports.sql. from_ts inclusive, to_ts exclusive, both optional.
 _STATEMENT_SQL = """
     SELECT
         t.transaction_id,
@@ -43,15 +43,27 @@ _STATEMENT_SQL = """
 """
 
 
-def fetch_account(conn, account_id: int):
-    row = conn.execute(_SELECT + " WHERE a.account_id = %s", (account_id,)).fetchone()
+def fetch_account(conn, account_id: int, customer_id: int | None = None):
+    row = conn.execute(
+        _SELECT + " WHERE a.account_id = %s AND (%s::bigint IS NULL OR a.customer_id = %s)",
+        (account_id, customer_id, customer_id),
+    ).fetchone()
     if row is None:
         raise ApiError(404, "account_not_found", f"Account {account_id} does not exist")
     return row
 
 
 @router.get("", response_model=list[AccountOut])
-def list_accounts(customer_id: int | None = Query(default=None, ge=1)):
+def list_accounts(
+    customer_id: int | None = Query(default=None, ge=1),
+    identity: Identity = Depends(get_identity),
+):
+    if identity.role == "customer":
+        if identity.customer_id is None:
+            raise ApiError(404, "not_found", "Not found")
+        if customer_id is not None and customer_id != identity.customer_id:
+            raise ApiError(404, "customer_not_found", f"Customer {customer_id} does not exist")
+        customer_id = identity.customer_id
     with get_connection() as conn:
         if customer_id is None:
             return conn.execute(_SELECT + " ORDER BY a.account_id").fetchall()
@@ -61,7 +73,7 @@ def list_accounts(customer_id: int | None = Query(default=None, ge=1)):
 
 
 @router.post("", response_model=AccountOut, status_code=201)
-def create_account(body: AccountCreate):
+def create_account(body: AccountCreate, _: Identity = Depends(require_admin)):
     with get_connection() as conn:
         exists = conn.execute(
             "SELECT 1 FROM customers WHERE customer_id = %s", (body.customer_id,)
@@ -91,9 +103,12 @@ def create_account(body: AccountCreate):
 
 
 @router.get("/{account_id}", response_model=AccountOut)
-def get_account(account_id: int):
+def get_account(account_id: int, identity: Identity = Depends(get_identity)):
     with get_connection() as conn:
-        return fetch_account(conn, account_id)
+        owner_id = identity.customer_id if identity.role == "customer" else None
+        if identity.role == "customer" and owner_id is None:
+            raise ApiError(404, "not_found", "Not found")
+        return fetch_account(conn, account_id, owner_id)
 
 
 @router.get("/{account_id}/statement", response_model=Statement, response_model_by_alias=True)
@@ -101,12 +116,16 @@ def get_statement(
     account_id: int,
     from_ts: datetime | None = Query(default=None, alias="from", description="Inclusive"),
     to_ts: datetime | None = Query(default=None, alias="to", description="Exclusive"),
+    identity: Identity = Depends(get_identity),
 ):
     from_ts, to_ts = as_utc(from_ts), as_utc(to_ts)
     if from_ts and to_ts and from_ts > to_ts:
         raise ApiError(422, "validation_error", "'from' must not be after 'to'")
     with get_connection() as conn:
-        account = fetch_account(conn, account_id)
+        owner_id = identity.customer_id if identity.role == "customer" else None
+        if identity.role == "customer" and owner_id is None:
+            raise ApiError(404, "not_found", "Not found")
+        account = fetch_account(conn, account_id, owner_id)
         entries = conn.execute(
             _STATEMENT_SQL, {"acc": account_id, "from_ts": from_ts, "to_ts": to_ts}
         ).fetchall()

@@ -160,6 +160,9 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 checkApi();
+// Show the signed-out form immediately while session validation is in flight.
+// A valid session below replaces it with the authenticated route.
+renderLogin(ADMIN_ROUTES.has(currentRoute()) ? "admin" : "customer");
 api.get("/auth/me").then((current) => {
   identity = current;
   updateAuthUi();

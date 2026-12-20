@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import {
   badge, barChart, clear, dataTable, el, field, formatMoney, formatMs, isValidAmount, isZeroMoney, pageHeader,
-  sameMoney, selectEl, setBusy, signedMoney, spinner, subMoney, toast,
+  sameMoney, selectEl, setBusy, signedMoney, spinner, subMoney,
 } from "../ui.js";
 
 const MODES = {
@@ -28,7 +28,7 @@ export async function render(root, ctx) {
 
   const threads = el("input", { type: "number", min: 1, max: 50, step: 1, value: 10 });
   const perThread = el("input", { type: "number", min: 1, max: 20, step: 1, value: 5 });
-  const amount = el("input", { type: "text", inputmode: "decimal", value: "10.00", autocomplete: "off" });
+  const amount = el("input", { class: "numeric-input", type: "text", inputmode: "decimal", value: "10.00", autocomplete: "off" });
   const scenario = selectEl(SCENARIOS, "same_account_contention");
   const totalHint = el("small", { class: "hint", "aria-live": "polite" });
   const updateTotal = () => {
@@ -38,7 +38,7 @@ export async function render(root, ctx) {
   threads.addEventListener("input", updateTotal); perThread.addEventListener("input", updateTotal); updateTotal();
 
   const runBtn = el("button", { class: "btn primary big", type: "button" }, "Run");
-  const bothBtn = el("button", { class: "btn big", type: "button", style: { borderColor: "var(--primary)" } }, "Run Both (Broken vs Fixed)");
+  const bothBtn = el("button", { class: "btn big", type: "button" }, "Run Both (Broken vs Fixed)");
   const resetBtn = el("button", { class: "btn danger big", type: "button" }, "Reset");
 
   const controls = el("section", { class: "card", "aria-label": "Simulation controls" },
@@ -47,29 +47,25 @@ export async function render(root, ctx) {
       el("div", { class: "form-grid" },
         field("Threads (1–50)", threads, "Run at the same instant").wrap,
         field("Transfers per thread (1–20)", perThread).wrap,
-        field("Amount per transfer", amount, "Max 10000.00").wrap,
+        field("Amount per transfer", amount, `Maximum ${formatMoney("10000.00")}`).wrap,
         field("Scenario", scenario).wrap)),
     totalHint,
     el("div", { class: "control-actions" }, runBtn, bothBtn, el("span", { class: "spacer" }), resetBtn));
 
   const results = el("div", { "aria-live": "polite" });
 
-  const hero = el("section", { class: "hero" },
-    el("h1", {}, "Broken vs Fixed"),
-    el("p", {}, "Many threads move money from the same account at once. ",
-      el("span", { class: "vs" }, el("span", { class: "pill-bad" }, "Broken"), " loses updates, ", el("span", { class: "pill-good" }, "Fixed"), " does not."),
-      " Run it and compare what each balance should be with what it actually is."));
-
-  root.append(hero, controls, results);
+  root.append(pageHeader("Concurrency Demo", "Compare expected and actual balances while transfers run concurrently."), controls, results);
   showIntro();
 
   // ---- helpers ----
-  function showIntro() {
-    clear(results).append(el("section", { class: "card" },
+  function showIntro(resetMessage = "") {
+    clear(results).append(
+      ...(resetMessage ? [el("div", { class: "inline-message inline-success", role: "status" }, resetMessage)] : []),
+      el("section", { class: "card demo-intro" },
       el("h2", {}, "How the demo works"),
       el("div", { class: "steps" },
         el("div", { class: "step" }, el("strong", {}, "Pick a mode"), "Broken has no locking. Fixed and DB only are correct."),
-        el("div", { class: "step" }, el("strong", {}, "Run it"), "All threads start together on account 1 (balance 10,000.00)."),
+        el("div", { class: "step" }, el("strong", {}, "Run it"), `All threads start together on account 1 (balance ${formatMoney("10000.00")}).`),
         el("div", { class: "step" }, el("strong", {}, "Compare"), "Expected balance vs actual balance, and total money before and after."))));
   }
 
@@ -78,7 +74,7 @@ export async function render(root, ctx) {
     if (!Number.isInteger(t) || t < 1 || t > 50) throw new Error("Threads must be a whole number from 1 to 50.");
     if (!Number.isInteger(p) || p < 1 || p > 20) throw new Error("Transfers per thread must be a whole number from 1 to 20.");
     if (t * p > MAX_TOTAL) throw new Error(`Threads × transfers per thread must be at most ${MAX_TOTAL}.`);
-    if (!isValidAmount(a) || Number(a) > 10000) throw new Error("Amount must be greater than 0 and at most 10000.00 (2 decimals).");
+    if (!isValidAmount(a) || Number(a) > 10000) throw new Error(`Amount must be greater than zero and at most ${formatMoney("10000.00")} (2 decimals).`);
     return { num_threads: t, transfers_per_thread: p, amount: a, scenario: scenario.value };
   }
 
@@ -88,25 +84,28 @@ export async function render(root, ctx) {
 
   async function guarded(task) {
     let params;
-    try { params = readParams(); } catch (err) { toast(err.message, "error"); return; }
+    try { params = readParams(); } catch (err) {
+      clear(results).append(el("div", { class: "inline-message inline-error", role: "alert" },
+        el("strong", {}, "Check the simulation settings."),
+        el("p", {}, err.message)));
+      return;
+    }
     setBusy(controls, true);
     [runBtn, bothBtn, resetBtn].forEach((b) => (b.disabled = true));
     try {
       await task(params);
     } catch (err) {
-      clear(results).append(el("div", { class: "card error-card", role: "alert" }, el("strong", {}, "The run could not finish: "), err.message));
-      toast(err.message, "error");
+      clear(results).append(el("div", { class: "inline-message inline-error", role: "alert" },
+        el("strong", {}, "The run could not finish."),
+        el("p", {}, err.message),
+        el("p", {}, "Review the current results and reset the simulation before running it again.")));
     } finally {
       setBusy(controls, false);
       [runBtn, bothBtn, resetBtn].forEach((b) => (b.disabled = false));
     }
   }
 
-  async function reset(announce = true) {
-    const r = await api.post("/simulation/reset");
-    if (announce) toast(`Reset: ${r.transactions_deleted} simulation transactions removed, ${r.balances_restored} balances restored.`, "success");
-    return r;
-  }
+  const reset = () => api.post("/simulation/reset");
 
   const simulate = (mode, p) => api.post("/simulation/run", { mode, ...p });
 
@@ -121,9 +120,9 @@ export async function render(root, ctx) {
   bothBtn.addEventListener("click", () => guarded(async (p) => {
     const steps = [];
     const show = (text) => clear(results).append(statusBox(text));
-    show("Resetting balances…"); await reset(false);
+    show("Resetting balances…"); await reset();
     show("Running Broken…"); steps.push(await simulate("broken", p));
-    show("Resetting balances…"); await reset(false);
+    show("Resetting balances…"); await reset();
     show("Running Fixed…"); steps.push(await simulate("fixed", p));
     if (!ctx.isCurrent()) return;
     const [broken, fixed] = steps;
@@ -136,8 +135,9 @@ export async function render(root, ctx) {
   }));
 
   resetBtn.addEventListener("click", () => guarded(async () => {
-    await reset(true);
-    showIntro();
+    const r = await reset();
+    if (!ctx.isCurrent()) return;
+    showIntro(`Reset complete: ${r.transactions_deleted} simulation transactions removed and ${r.balances_restored} balances restored. You can run the demo again.`);
   }));
 }
 
@@ -182,7 +182,7 @@ function resultCard(r) {
   const deltaZero = isZeroMoney(r.money_delta);
 
   const accountsTable = dataTable([
-    { header: "Account", render: (a) => a.account_number },
+    { header: "Account", render: (a) => el("span", { class: "account-number" }, a.account_number) },
     { header: "Start", align: "right", render: (a) => formatMoney(a.initial_balance) },
     { header: "Expected", align: "right", render: (a) => formatMoney(a.expected_balance) },
     { header: "Actual", align: "right", render: (a) => formatMoney(a.actual_balance) },

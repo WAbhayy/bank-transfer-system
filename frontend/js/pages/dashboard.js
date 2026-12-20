@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { badge, clear, el, errorCard, formatMoney, loadingBlock, pageHeader, sumMoney, withLoading } from "../ui.js";
+import { clear, dataTable, el, errorCard, formatMoney, loadingBlock, pageHeader, sumMoney, withLoading } from "../ui.js";
 
 export async function render(root, ctx) {
   const isCustomer = ctx.identity.role === "customer";
@@ -27,48 +27,120 @@ export async function render(root, ctx) {
     const byCustomer = new Map(customers.map((c) => [c.customer_id, []]));
     accounts.forEach((a) => (byCustomer.get(a.customer_id) || []).push(a));
 
-    clear(body).append(
-      el("section", { class: "balance-card", "aria-label": isCustomer ? "Available balance" : "Total money in system" },
-        el("div", { class: "balance-card-label" }, isCustomer ? "Available balance" : "Total money in system"),
-        el("div", { class: "balance-card-amount" }, formatMoney(total)),
-        el("div", { class: "balance-card-caption" }, isCustomer ? "Across your accounts" : "Across all customer accounts")),
-      el("div", { class: "dashboard-stats grid cols-2" },
-        metricCard(isCustomer ? "Customer record" : "Customers", String(customers.length)),
-        metricCard(isCustomer ? "Your accounts" : "Accounts", String(accounts.length))),
-      customers.length
-        ? el("section", { class: "customer-section", "aria-label": isCustomer ? "Your customer and account details" : "Customer and account details" },
-          el("h2", {}, isCustomer ? "Your accounts" : "Customer accounts"),
-          el("div", { class: "customer-grid grid cols-2" }, customers.map((c) => customerCard(c, byCustomer.get(c.customer_id)))))
-        : el("div", { class: "card" }, "No customers yet."),
-    );
-  }
+    const summary = el("section", { class: "dashboard-summary", "aria-label": isCustomer ? "Your total balance" : "System summary" },
+      el("div", { class: "summary-total" },
+        el("span", { class: "summary-label" }, isCustomer ? "Your total balance" : "Total money in system"),
+        el("strong", { class: "summary-amount" }, formatMoney(total))),
+      !isCustomer
+        ? el("div", { class: "summary-counts" },
+          summaryMetric("Customers", String(customers.length)),
+          summaryMetric("Accounts", String(accounts.length)))
+        : null);
 
-  function customerCard(customer, accts) {
-    return el("section", { class: "card customer-card" },
-      el("header", { class: "customer-heading" },
-        el("div", {},
-          el("h3", {}, customer.full_name),
-          el("div", { class: "customer-meta" }, [customer.email, customer.phone].filter(Boolean).join(" · ")))),
-      el("div", { class: "account-list" },
-        accts.length
-          ? accts.map((account) => el("div", { class: "account-row" },
-            el("div", { class: "account-details" },
-              el("span", { class: "account-label" }, "Account"),
-              el("span", { class: "account-number" }, account.account_number),
-              account.account_id === 1 ? badge("Hot account", "warn") : null),
-            el("div", { class: "account-balance" },
-              el("span", { class: "account-label" }, "Balance"),
-              el("span", { class: "account-amount" }, formatMoney(account.balance)))))
-          : el("div", { class: "empty" }, "No accounts.")),
-      el("div", { class: "customer-total" }, el("span", {}, "Customer total"), el("span", {}, formatMoney(sumMoney(accts.map((a) => a.balance))))));
+    let customerSection;
+    if (isCustomer) {
+      const customer = customers[0];
+      const customerAccounts = customer ? accounts.filter((account) => account.customer_id === customer.customer_id) : [];
+      customerSection = customer
+        ? el("section", { class: "customer-section", "aria-label": "Your accounts" },
+          el("div", { class: "customer-profile" },
+            el("h2", {}, customer.full_name),
+            el("p", {}, [customer.email, customer.phone].filter(Boolean).join(" · "))),
+          dataTable([
+            { header: "Account", render: (account) => el("span", { class: "account-number" }, account.account_number) },
+            { header: "Balance", align: "right", render: (account) => formatMoney(account.balance) },
+          ], customerAccounts, { empty: "No accounts yet.", caption: "Your accounts and balances" }))
+        : el("div", { class: "card" }, "No customer record is available.");
+    } else {
+      const section = el("section", { class: "customer-section", "aria-label": "Customer accounts" },
+        el("h2", {}, "Customer accounts"));
+      if (!customers.length) {
+        section.append(el("div", { class: "customer-empty" }, "No customers yet."));
+      } else {
+        const search = el("input", {
+          type: "search",
+          class: "customer-search",
+          placeholder: "Name, email, phone or account number",
+          "aria-label": "Search customers",
+          autocomplete: "off",
+        });
+        const showAllButton = el("button", { class: "btn btn-secondary", type: "button", "aria-expanded": "false" }, "Show all customers");
+        const status = el("p", { class: "hint customer-results-status", "aria-live": "polite" });
+        const results = el("div", { class: "customer-results" });
+        let showAll = false;
+
+        function updateCustomerList() {
+          const query = search.value.trim().toLocaleLowerCase();
+          const matches = customers.filter((customer) => {
+            const accountsForCustomer = byCustomer.get(customer.customer_id) || [];
+            const searchable = [
+              customer.full_name,
+              customer.email,
+              customer.phone,
+              ...accountsForCustomer.map((account) => account.account_number),
+            ];
+            return searchable.some((value) => String(value || "").toLocaleLowerCase().includes(query));
+          });
+          const visibleCustomers = query ? matches : showAll ? customers : [];
+          const customerGroups = visibleCustomers.map((customer) => {
+            const customerAccounts = byCustomer.get(customer.customer_id) || [];
+            const contactDetails = [customer.email, customer.phone].filter(Boolean).join(" · ");
+            return el("section", { class: "customer-group" },
+              el("header", { class: "customer-group-header" },
+                el("div", { class: "customer-group-identity" },
+                  el("h3", {}, customer.full_name),
+                  el("p", {}, contactDetails || "No contact details on file.")),
+                el("span", { class: "customer-group-count" },
+                  `${customerAccounts.length} account${customerAccounts.length === 1 ? "" : "s"}`)),
+              customerAccounts.length
+                ? dataTable([
+                  { header: "Account", render: (account) => el("span", { class: "account-number" }, account.account_number) },
+                  { header: "Balance", align: "right", render: (account) => formatMoney(account.balance) },
+                ], customerAccounts, { caption: `Accounts for ${customer.full_name}` })
+                : el("p", { class: "customer-group-empty" }, "No accounts linked to this customer."));
+          });
+
+          clear(results);
+          if (!query && !showAll) {
+            results.append(el("div", { class: "customer-empty" }, "Customer details are hidden. Search or show all customers."));
+          } else if (!customerGroups.length) {
+            results.append(el("div", { class: "customer-empty" }, "No customers match your search."));
+          } else {
+            results.append(el("div", { class: "customer-groups" }, customerGroups));
+          }
+
+          status.textContent = query
+            ? matches.length
+              ? `Showing ${matches.length} matching customer${matches.length === 1 ? "" : "s"}.`
+              : ""
+            : showAll
+              ? `Showing all ${customers.length} customers.`
+              : "";
+          showAllButton.textContent = showAll ? "Show fewer customers" : "Show all customers";
+          showAllButton.setAttribute("aria-expanded", String(showAll));
+        }
+
+        search.addEventListener("input", updateCustomerList);
+        showAllButton.addEventListener("click", () => {
+          showAll = !showAll;
+          search.value = "";
+          updateCustomerList();
+        });
+        section.append(el("div", { class: "customer-controls" }, search, showAllButton), status, results);
+        updateCustomerList();
+      }
+      customerSection = section;
+    }
+
+    clear(body).append(summary, customerSection);
   }
 
   refresh.addEventListener("click", () => withLoading(refresh, load));
   await load();
 }
 
-function metricCard(label, value) {
-  return el("div", { class: "dashboard-metric" },
-    el("div", { class: "dashboard-metric-label" }, label),
-    el("div", { class: "dashboard-metric-value" }, value));
+function summaryMetric(label, value) {
+  return el("div", { class: "summary-metric" },
+    el("span", { class: "summary-label" }, label),
+    el("strong", {}, value));
 }

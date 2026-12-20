@@ -160,14 +160,29 @@ export const sumMoney = (list) => fromCents(list.reduce((acc, v) => acc + toCent
 export const isZeroMoney = (value) => toCents(value) === 0n;
 export const sameMoney = (a, b) => toCents(a) === toCents(b);
 
-/** "12345.5" -> "12,345.50" (display only; the value stays a string). */
+const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** Format the exact cent value using Indian currency conventions. */
 export function formatMoney(value) {
   if (value === null || value === undefined || value === "") return "–";
-  let text;
-  try { text = fromCents(toCents(value)); } catch (err) { return String(value); }
-  const negative = text.startsWith("-");
-  const [whole, frac] = (negative ? text.slice(1) : text).split(".");
-  return `${negative ? "-" : ""}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${frac}`;
+  try {
+    const cents = toCents(value);
+    const negative = cents < 0n;
+    const absolute = negative ? -cents : cents;
+    const whole = absolute / 100n;
+    const fraction = (absolute % 100n).toString().padStart(2, "0");
+    const formattedValue = negative && whole === 0n ? -0.01 : negative ? -whole : whole;
+    return INR_FORMATTER.formatToParts(formattedValue)
+      .map((part) => part.type === "fraction" ? fraction : part.value)
+      .join("");
+  } catch (err) {
+    return String(value);
+  }
 }
 
 export function signedMoney(value) {

@@ -54,7 +54,8 @@ def test_relative_module_imports_all_resolve(client):
 
 def test_no_external_resources_and_no_unsafe_html_sinks():
     external = re.compile(r"""(?:src|href)\s*=\s*["']https?://|url\(\s*["']?https?://|@import\s+["']?https?://|from\s+["']https?://""")
-    for path in FILES:
+    text_files = [path for path in FILES if path.lower().endswith((".html", ".css", ".js", ".txt"))]
+    for path in text_files:
         text = (FRONTEND / path).read_text(encoding="utf-8")
         assert not external.search(text), f"{path} loads something from the network"
         if path.startswith("js/"):

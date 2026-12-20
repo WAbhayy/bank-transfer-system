@@ -1,11 +1,11 @@
 import { api, ApiError } from "../api.js";
 import {
-  badge, clear, dataTable, el, field, formatMoney, isValidAmount, pageHeader, selectEl, signedMoney, subMoney, toast, withLoading,
+  addMoney, badge, clear, dataTable, el, field, formatMoney, isValidAmount, pageHeader, selectEl, signedMoney, subMoney, toCents, withLoading,
 } from "../ui.js";
 
 const MODE_HELP = {
-  fixed: "Safe: per-account locks plus the stored procedure (row locks, funds check, history row).",
-  broken: "Intentionally buggy demo: no locking, no history row. Safe for a single transfer, wrong under load.",
+  fixed: "Fixed mode checks funds and serializes transfers safely.",
+  broken: "Intentionally unsafe; use it only in the concurrency demo.",
 };
 
 export async function render(root, ctx) {
@@ -19,7 +19,7 @@ export async function render(root, ctx) {
   }
 
   const accountOptions = () => accounts.map((a) => ({
-    value: a.account_id, label: `${a.account_number} · ${a.customer_name} · ${formatMoney(a.balance)}`,
+    value: a.account_id, label: `${a.account_number} · ${a.customer_name}`,
   }));
   const sender = selectEl(accountOptions(), accounts[0] && accounts[0].account_id);
   const receiver = isAdmin
@@ -27,33 +27,50 @@ export async function render(root, ctx) {
     : el("input", { type: "text", autocomplete: "off", placeholder: "ACC00000000", required: true, maxlength: 40 });
   const amount = el("input", { class: "transfer-amount", type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "0.00", required: true });
   const submit = el("button", { class: "btn primary", type: "submit" }, "Send money");
-  const modeHelp = el("p", { class: "hint", id: "mode-help" }, MODE_HELP.fixed);
+  const modeHelp = el("p", { class: "hint mode-desc", id: "mode-help" }, MODE_HELP.fixed);
   const result = el("div", { class: "transfer-result", "aria-live": "polite" });
-  const availableBalanceValue = el("strong", {}, formatMoney(accounts[0].balance));
-  const availableBalance = el("div", { class: "transfer-available", "aria-live": "polite" },
-    el("span", { class: "transfer-available-label" }, "Available balance"),
-    availableBalanceValue);
+  const senderNowValue = el("strong", {});
+  const senderAfterValue = el("strong", {}, "–");
+  const receiverAfterValue = el("strong", {}, "–");
+  const transferWarning = el("p", { class: "transfer-warning", role: "status", hidden: true });
+  const summaryPanel = el("aside", { class: "card transfer-summary", "aria-label": "Transfer summary" },
+    el("h2", {}, "Summary"),
+    summaryRow("From-account balance now", senderNowValue),
+    summaryRow("From-account balance after", senderAfterValue),
+    isAdmin ? summaryRow("To-account balance after", receiverAfterValue) : null,
+    transferWarning);
 
   const modeSeg = isAdmin ? el("fieldset", { class: "seg-wrap" },
     el("legend", {}, "Mode"),
     el("div", { class: "seg" }, ["fixed", "broken"].map((m) =>
       el("label", {}, el("input", { type: "radio", name: "mode", value: m, checked: m === "fixed" }), el("span", { class: `mode-${m}` }, m[0].toUpperCase() + m.slice(1))))),
     modeHelp) : null;
-  if (modeSeg) modeSeg.addEventListener("change", () => { modeHelp.textContent = MODE_HELP[selectedMode()]; });
   const selectedMode = () => isAdmin ? modeSeg.querySelector("input[name=mode]:checked").value : "fixed";
+  if (modeSeg) {
+    modeSeg.addEventListener("change", () => {
+      modeHelp.textContent = MODE_HELP[selectedMode()];
+      modeHelp.classList.toggle("mode-warning", selectedMode() === "broken");
+    });
+  }
 
+  const amountField = field("Amount", amount, `Up to 2 decimals, e.g. ${formatMoney("2500.00")}`);
+  const amountInputWrap = el("div", { class: "amount-input-wrap" },
+    el("span", { class: "currency-prefix", "aria-hidden": "true" }, "₹"));
+  amountField.wrap.replaceChild(amountInputWrap, amount);
+  amountInputWrap.append(amount);
   const form = el("form", { class: "card transfer-form", novalidate: true },
     el("h2", {}, "Send money"),
+    result,
     el("div", { class: "form-grid" },
       field("From account", sender).wrap,
       field(isAdmin ? "To account" : "Recipient account number", receiver,
         isAdmin ? "" : "Recipient account details are not shown.").wrap,
-      field("Amount", amount, "Up to 2 decimals, e.g. 2500.00").wrap),
-    availableBalance,
-    modeSeg ? el("div", { style: { marginTop: "1rem" } }, modeSeg) : null,
-    el("div", { class: "row", style: { marginTop: "1.1rem" } }, submit));
+      amountField.wrap),
+    modeSeg ? el("div", { class: "transfer-mode" }, modeSeg) : null,
+    el("div", { class: "transfer-actions" }, submit));
 
-  root.append(pageHeader("New Transfer", "Move money between two accounts and see both balances afterwards."), form, result);
+  root.append(pageHeader("New Transfer", "Move money between two accounts and see both balances afterwards."),
+    el("div", { class: "transfer-layout" }, form, summaryPanel));
 
   function refreshOptions() {
     const keepS = sender.value;
@@ -68,21 +85,57 @@ export async function render(root, ctx) {
     }
   }
 
-  function updateAvailableBalance() {
-    const account = accounts.find((item) => String(item.account_id) === String(sender.value));
-    if (account) availableBalanceValue.textContent = formatMoney(account.balance);
+  function updateSummary() {
+    const fromAccount = accounts.find((item) => String(item.account_id) === String(sender.value));
+    const toAccount = isAdmin ? accounts.find((item) => String(item.account_id) === String(receiver.value)) : null;
+    senderNowValue.textContent = fromAccount ? formatMoney(fromAccount.balance) : "–";
+    senderAfterValue.textContent = "–";
+    if (toAccount) receiverAfterValue.textContent = "–";
+    transferWarning.textContent = "";
+    transferWarning.hidden = true;
+    if (!fromAccount) return;
+    if (isAdmin && toAccount && String(fromAccount.account_id) === String(toAccount.account_id)) {
+      transferWarning.textContent = "Choose two different accounts to preview the balance changes.";
+      transferWarning.hidden = false;
+      return;
+    }
+    if (!isValidAmount(amount.value.trim())) return;
+
+    const transferCents = toCents(amount.value.trim());
+    const availableCents = toCents(fromAccount.balance);
+    if (transferCents > availableCents) {
+      senderAfterValue.textContent = "Insufficient balance";
+      transferWarning.textContent = `Amount exceeds the available balance of ${formatMoney(fromAccount.balance)}.`;
+      transferWarning.hidden = false;
+      return;
+    }
+
+    senderAfterValue.textContent = formatMoney(subMoney(fromAccount.balance, amount.value.trim()));
+    if (toAccount) receiverAfterValue.textContent = formatMoney(addMoney(toAccount.balance, amount.value.trim()));
   }
 
-  sender.addEventListener("change", updateAvailableBalance);
+  sender.addEventListener("change", updateSummary);
+  receiver.addEventListener("change", updateSummary);
+  amount.addEventListener("input", updateSummary);
+  updateSummary();
 
   function showError(err, mode) {
     const logged = err instanceof ApiError && err.body && err.body.error && err.body.error.transaction_id;
-    clear(result).append(el("div", { class: "card error-card", role: "alert" },
-      el("div", { class: "result-line" }, badge("FAILED", "bad"), el("strong", {}, err.message)),
-      el("p", { class: "muted" }, logged
-        ? `The failed attempt was recorded as transaction #${logged}. Balances were not changed.`
-        : "Nothing was changed."),
+    const nextStep = logged
+      ? `The failed attempt was recorded as transaction #${logged}. Balances were not changed.`
+      : err instanceof ApiError && err.status < 500
+        ? "The transfer was rejected. Check the recipient and available balance, then correct the details."
+        : "The outcome could not be confirmed. Check the statement before retrying to avoid a duplicate transfer.";
+    clear(result).append(el("div", { class: "inline-message inline-error", role: "alert" },
+      el("strong", {}, err instanceof Error ? err.message : "The transfer could not be completed."),
+      el("p", {}, nextStep),
       el("small", { class: "hint" }, `Mode: ${mode}`)));
+  }
+
+  function showValidationError(message) {
+    clear(result).append(el("div", { class: "inline-message inline-error", role: "alert" },
+      el("strong", {}, message),
+      el("p", {}, "Correct the transfer details and try again.")));
   }
 
   form.addEventListener("submit", async (event) => {
@@ -90,9 +143,9 @@ export async function render(root, ctx) {
     const mode = selectedMode();
     const text = amount.value.trim();
     const recipient = receiver.value.trim();
-    if (isAdmin && sender.value === receiver.value) return toast("Choose two different accounts.", "error");
-    if (!isAdmin && !recipient) return toast("Enter a recipient account number.", "error");
-    if (!isValidAmount(text)) return toast("Enter an amount greater than zero with at most 2 decimals.", "error");
+    if (isAdmin && sender.value === receiver.value) return showValidationError("Choose two different accounts.");
+    if (!isAdmin && !recipient) return showValidationError("Enter a recipient account number.");
+    if (!isValidAmount(text)) return showValidationError("Enter an amount greater than zero with at most 2 decimals.");
 
     const before = new Map(accounts.map((a) => [a.account_id, a.balance]));
     await withLoading(submit, async () => {
@@ -101,21 +154,37 @@ export async function render(root, ctx) {
         if (isAdmin) request.receiver_id = Number(receiver.value);
         else request.receiver_account_number = recipient;
         const r = await api.post("/transfers", request);
-        accounts = await api.get("/accounts");
+        let refreshError = null;
+        try {
+          accounts = await api.get("/accounts");
+        } catch (err) {
+          refreshError = err;
+          const updatedBalances = new Map([r.sender, ...(r.receiver ? [r.receiver] : [])]
+            .map((account) => [String(account.account_id), account.balance]));
+          accounts = accounts.map((account) => {
+            const balance = updatedBalances.get(String(account.account_id));
+            return balance === undefined ? account : { ...account, balance };
+          });
+        }
         refreshOptions();
-        updateAvailableBalance();
+        updateSummary();
         if (!ctx.isCurrent()) return;
         const rows = [r.sender, ...(r.receiver ? [r.receiver] : [])].map((a, i) => ({
           role: i === 0 ? "Sender" : "Receiver", acc: a, before: before.get(a.account_id), after: a.balance,
         }));
-        clear(result).append(el("div", { class: "card" },
-          el("div", { class: "result-line" }, badge("SUCCESS", "good"),
-            el("strong", {}, `${formatMoney(r.amount)} sent`),
-            r.transaction_id ? badge(`transaction #${r.transaction_id}`, "primary") : badge("no history row (broken mode)", "warn")),
-          !isAdmin ? el("p", { class: "hint" }, `Recipient account: ${recipient}. Recipient balance and personal details are private.`) : null,
+        clear(result).append(el("div", { class: "transfer-result-content" },
+          el("div", { class: "inline-message inline-success", role: "status" },
+            el("strong", {}, `Transfer of ${formatMoney(r.amount)} sent.`),
+            el("p", {}, `New balance ${formatMoney(r.sender.balance)}.`),
+            refreshError ? el("p", {}, `The transfer succeeded, but account balances could not be refreshed: ${refreshError.message}. Reload before starting another transfer.`) : null,
+            r.transaction_id ? badge(`Transaction #${r.transaction_id}`, "neutral") : badge("No history row (broken mode)", "warn")),
+          !isAdmin ? el("p", { class: "hint" },
+            "Recipient account: ",
+            el("span", { class: "account-number" }, recipient),
+            ". Recipient balance and personal details are private.") : null,
           dataTable([
             { header: "", render: (x) => x.role },
-            { header: "Account", render: (x) => x.acc.account_number },
+            { header: "Account", render: (x) => el("span", { class: "account-number" }, x.acc.account_number) },
             { header: "Before", align: "right", render: (x) => formatMoney(x.before) },
             { header: "After", align: "right", render: (x) => formatMoney(x.after) },
             { header: "Change", align: "right", render: (x) => {
@@ -123,13 +192,15 @@ export async function render(root, ctx) {
               return el("span", { class: d.startsWith("-") ? "money-neg" : "money-pos" }, signedMoney(d));
             } },
           ], rows)));
-        toast("Transfer completed", "success");
         amount.value = "";
+        updateSummary();
       } catch (err) {
-        if (!(err instanceof ApiError)) throw err;
         showError(err, mode);
-        toast(err.message, "error");
       }
     });
   });
+}
+
+function summaryRow(label, value) {
+  return el("div", { class: "transfer-summary-row" }, el("span", {}, label), value);
 }

@@ -10,7 +10,6 @@ export async function render(root, ctx) {
   const fullName = el("input", { type: "text", required: true, maxlength: 200 });
   const email = el("input", { type: "email", required: true, maxlength: 254 });
   const phone = el("input", { type: "tel", maxlength: 40 });
-  const accountNumber = el("input", { class: "account-number", type: "text", required: true, maxlength: 40 });
   const openingBalance = el("input", { class: "opening-balance-input", type: "number", min: "0", step: "0.01", required: true, value: "0.00" });
   const submit = el("button", { class: "btn primary", type: "submit" }, "Create customer and account");
   const result = el("div", { class: "onboarding-result", "aria-live": "polite" });
@@ -25,8 +24,8 @@ export async function render(root, ctx) {
     el("section", { class: "onboarding-section" },
       el("h2", {}, "Opening account"),
       el("div", { class: "form-grid" },
-        field("Account number", accountNumber).wrap,
         field("Opening balance", openingBalance).wrap)),
+    el("p", { class: "hint" }, "The account number will be allocated automatically."),
     el("p", { class: "hint" }, "The new customer will use the configured shared customer password."),
     submit);
 
@@ -42,7 +41,6 @@ export async function render(root, ctx) {
             phone: phone.value || null,
           },
           account: {
-            account_number: accountNumber.value,
             initial_balance: openingBalance.value,
           },
         });

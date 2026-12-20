@@ -1,4 +1,4 @@
-def request_body(email="new.customer@example.com", account_number="NEW-ACCOUNT-1"):
+def request_body(email="new.customer@example.com"):
     return {
         "customer": {
             "full_name": "New Customer",
@@ -6,7 +6,6 @@ def request_body(email="new.customer@example.com", account_number="NEW-ACCOUNT-1
             "phone": "+1-555-0100",
         },
         "account": {
-            "account_number": account_number,
             "initial_balance": "125.50",
         },
     }
@@ -17,7 +16,7 @@ def test_admin_creates_customer_account_and_shared_login(client):
     assert response.status_code == 201, response.text
     result = response.json()
     assert result["customer"]["email"] == "new.customer@example.com"
-    assert result["account"]["account_number"] == "NEW-ACCOUNT-1"
+    assert result["account"]["account_number"] == f"ACC{result['account']['account_id']:08d}"
     assert result["account"]["balance"] == "125.50"
     assert result["account"]["customer_id"] == result["customer"]["customer_id"]
 
@@ -31,39 +30,29 @@ def test_admin_creates_customer_account_and_shared_login(client):
     )
     assert login.status_code == 200
     accounts = client.get("/api/accounts")
-    assert [account["account_number"] for account in accounts.json()] == ["NEW-ACCOUNT-1"]
+    assert [account["account_number"] for account in accounts.json()] == [
+        result["account"]["account_number"]
+    ]
 
 
 def test_duplicate_customer_email_is_reported_without_creating_account(client):
     response = client.post(
         "/api/admin/customers",
-        json=request_body(email="priya.sharma@example.com", account_number="UNUSED-ACCOUNT"),
+        json=request_body(email="priya.sharma@example.com"),
     )
     assert response.status_code == 409
     assert "email" in response.json()["error"]["message"].lower()
-    accounts = client.get("/api/accounts").json()
-    assert "UNUSED-ACCOUNT" not in {account["account_number"] for account in accounts}
+    assert len(client.get("/api/accounts").json()) == 8
 
 
-def test_duplicate_account_number_rolls_back_customer_and_credential(client):
-    response = client.post(
+def test_onboarding_allocates_distinct_account_numbers(client):
+    first = client.post("/api/admin/customers", json=request_body()).json()["account"]
+    second = client.post(
         "/api/admin/customers",
-        json=request_body(email="must.rollback@example.com", account_number="ACC00000001"),
-    )
-    assert response.status_code == 409
-    assert "account" in response.json()["error"]["message"].lower()
-    customers = client.get("/api/customers").json()
-    assert "must.rollback@example.com" not in {customer["email"] for customer in customers}
-
-    login = client.post(
-        "/api/auth/login",
-        json={
-            "role": "customer",
-            "email": "must.rollback@example.com",
-            "password": "temporary-test-customer-password",
-        },
-    )
-    assert login.status_code == 401
+        json=request_body(email="another.customer@example.com"),
+    ).json()["account"]
+    assert first["account_number"] != second["account_number"]
+    assert second["account_number"] == f"ACC{second['account_id']:08d}"
 
 
 def test_customer_cannot_call_admin_customer_creation(customer_client):

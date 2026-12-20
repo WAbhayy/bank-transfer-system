@@ -30,9 +30,6 @@ def create_customer_with_account(
             "CUSTOMER_PASSWORD must contain at least 12 characters.",
         )
 
-    account_number = body.account.account_number.strip()
-    if not account_number:
-        raise ApiError(422, "validation_error", "Account number must not be blank")
     password_hash = hash_password(settings.customer_password)
 
     with get_connection() as conn:
@@ -50,11 +47,17 @@ def create_customer_with_account(
             "INSERT INTO credentials (customer_id, password_hash) VALUES (%s, %s)",
             (customer["customer_id"], password_hash),
         )
-        account = conn.execute(
+        pending_account = conn.execute(
             "INSERT INTO accounts (account_number, customer_id, balance) "
-            "VALUES (%s, %s, %s) "
+            "VALUES ('PENDING-' || gen_random_uuid()::text, %s, %s) "
+            "RETURNING account_id",
+            (customer["customer_id"], body.account.initial_balance),
+        ).fetchone()
+        account = conn.execute(
+            "UPDATE accounts SET account_number = 'ACC' || lpad(account_id::text, 8, '0') "
+            "WHERE account_id = %s "
             "RETURNING account_id, account_number, customer_id, balance, created_at",
-            (account_number, customer["customer_id"], body.account.initial_balance),
+            (pending_account["account_id"],),
         ).fetchone()
 
     return {
